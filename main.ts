@@ -1,4 +1,4 @@
-// Token Radar "radar-3" (Node 22, standard library only).
+// Token Radar "radar-4" (Node 22, standard library only).
 //
 // Reads the sealed snapshot from /input/snapshot.json (or --input <file|dir>), scores
 // every boardable pre-token protocol with the fitted-curve model in lib/model.ts,
@@ -91,6 +91,9 @@ writeFileSync(join(out, 'dossier.json'), buildDossier(out, { text_max_bytes: TEX
 process.stdout.write(
   `token radar: ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ${board.length} rows scored (${radar.early_size} early, ${radar.live_size} live set aside, ${radar.set_aside_size} pre-token set aside)\n` +
     `token radar: curve log(mcap) = ${radar.calibration.intercept.toFixed(4)} + ${radar.calibration.slope.toFixed(4)} * log(TVL), R2 = ${radar.calibration.r2.toFixed(4)}, n = ${radar.calibration.n}\n` +
+    `token radar: weibull lambda=${radar.weibull.lambda_days}d k=${radar.weibull.k} SSE=${radar.weibull.sse} fallback=${radar.weibull.fallback} flat_p1y=${radar.weibull.flat_p1y}\n` +
+    `token radar: LOO median error x${radar.loo.model.median_error_x} (p80 x${radar.loo.model.p80_error_x}) vs starter x${radar.loo.starter_multiple.median_error_x}, cat-median x${radar.loo.category_median_multiple.median_error_x}, placebo x${radar.loo.placebo_shuffled_target.median_error_x}\n` +
+    `token radar: integrity ${radar.integrity.board} board + ${radar.integrity.live_token} live + ${radar.integrity.set_aside} set aside = ${radar.integrity.board + radar.integrity.live_token + radar.integrity.set_aside} of ${radar.integrity.total}\n` +
     `token radar: total expected $${radar.total_expected_usd.toLocaleString('en-US')}, median $${radar.median_expected_usd.toLocaleString('en-US')}, top ${board[0]!.name} $${board[0]!.implied_value_usd.toLocaleString('en-US')}\n` +
     `token radar: wrote ${join(out, 'board.json')}, ${join(out, 'data.js')}, ${join(out, 'dashboard')} (${dash.length} files), ${join(out, 'screenshots')} (${shots.length} images) and ${join(out, 'dossier.json')}\n`,
 );

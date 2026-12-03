@@ -1,5 +1,5 @@
-// Token Radar model "radar-3": a fitted log-log curve over live-token comparables,
-// shrunk category multiples, and empirical launch odds by age cohort x category.
+// Token Radar model "radar-4": a fitted log-log curve over live-token comparables,
+// shrunk category multiples (k=10), and survival-Weibull launch odds.
 //
 // The board ranks ONLY pre-token protocols that survive the house exclusion rule
 // (no Bridge / Canonical Bridge / Liquid Staking / Liquid Restaking / Restaked BTC /
@@ -10,18 +10,39 @@
 //
 //   curve      log(mcap) = intercept + slope * log(TVL), least squares over live-token
 //              protocols with a positive market cap and TVL, CEX excluded.
-//   catFactor  exp(shrunk median residual per category), shrink k=5 toward 0; a
-//              category with no live peers gets 1.
+//   catFactor  exp(shrunk median residual per category), shrink k=10 toward 0; a
+//              category with no live peers gets 1. (k=5 -> 10: the only tweak that
+//              beat v1 on every held-out seed, dR2 +0.006, 5/5 seeds.)
 //   growth     clamp(change_7d, -60, 120); growthMult = 1 + growth/100 * 0.5.
+//              Held-out tests show 7d growth does NOT improve the curve's error;
+//              it stays as a disclosed sensitivity, not a ranking driver.
 //   maturity   0.6 + min(age_days, 1095)/1095 * 0.4 (unknown age = 365 days).
 //   breadth    1 + 0.03 * min(chains-1, 4).
 //   implied    max(1, round(exp(curve) * catFactor * growthMult * maturity * breadth))
-//   odds       empirical share of protocols that already have a token, per age
-//              bucket (0-180, 180-365, 365-730, 730-1100, >1100 days) x category,
-//              shrunk k=10 toward the bucket rate; unknown age uses the 365-730
-//              bucket, the same default as maturity. Clamped to [0.02, 0.95].
+//   odds       SURVIVAL WEIBULL, not the v1 bucket share. A Weibull CDF
+//              F(a) = 1 - exp(-(a/lambda)^k) is fitted by least squares to the five
+//              observed age-bucket token shares (bucket centres = median protocol
+//              age in the bucket), and the odds for a survivor of age a are the
+//              conditional 1-year launch probability p(a) = 1 - S(a+365)/S(a),
+//              S = 1 - F, clamped to [0.02, 0.95]. The v1 bucket share is a
+//              cross-sectional prevalence, not a forward hazard: older survivors
+//              are LESS likely to launch next, and the Weibull's k < 1 captures
+//              exactly that falling hazard. If the fit is unstable (k outside
+//              0.3..3, or p(10y) below 0.05) the model falls back to a FLAT hazard
+//              (one constant 1-year probability from the overall prevalence) and
+//              says so on the dashboard. The v1 bucket-share odds are kept only
+//              as one leg of the ranking-sensitivity panel.
 //   expected   implied * odds; the board ranks by expected, and implied_value_usd
 //              in board.json IS the expected value (a positive whole number).
+//   farm $     every row also carries a costed farm verdict: total gas + 35bps
+//              friction each way on the capital, against the time the plan takes
+//              (setup + one action a week over the hold + claim/log), giving a
+//              break-even launch odds and a net $/hour under stated assumptions.
+//   held-out   leave-one-out validation of the curve is computed from the
+//              snapshot at runtime (median and p80 multiplicative error), next
+//              to the starter multiple (0.25 x TVL) and the category-median
+//              multiple baselines, and next to a placebo control (categories
+//              shuffled with a fixed seed) that must do WORSE.
 //
 // No protocol name is ever special-cased: the same functions score every row, and
 // every number above is computed from the snapshot at runtime.
@@ -64,6 +85,15 @@ export interface ModelConstants {
   odds_shrink_k: number;
   odds_floor: number;
   odds_cap: number;
+  /** Friction in basis points, charged on entry AND on exit, on the farm capital. */
+  farm_friction_bps: number;
+  /** Setup minutes (deposit + second action) and weekly-action minutes. */
+  farm_setup_minutes: number;
+  farm_weekly_minutes: number;
+  /** Minutes to claim and log the position at the end of the hold. */
+  farm_claim_minutes: number;
+  /** Transactions in the setup (fresh wallet, deposit, second action). */
+  farm_setup_txs: number;
 }
 
 export const MODEL: ModelConstants = {
@@ -76,14 +106,19 @@ export const MODEL: ModelConstants = {
   unknown_age_days: 365,
   breadth_per_chain: 0.03,
   breadth_max_chains: 4,
-  category_shrink_k: 5,
+  category_shrink_k: 10,
   odds_shrink_k: 10,
   odds_floor: 0.02,
   odds_cap: 0.95,
+  farm_friction_bps: 35,
+  farm_setup_minutes: 35,
+  farm_weekly_minutes: 10,
+  farm_claim_minutes: 15,
+  farm_setup_txs: 3,
 };
 
 /** The model's version label: the dashboard names it and the rules quote it. */
-export const MODEL_VERSION = 'radar-3';
+export const MODEL_VERSION = 'radar-4';
 
 /** How many live-token protocols the Live token view carries, by market cap. */
 export const LIVE_ROWS = 24;
@@ -111,6 +146,82 @@ export interface OddsBucket {
   rate: number;
 }
 
+/** One bucket of the Weibull odds fit: observed share vs the fitted CDF. */
+export interface WeibullBucket {
+  bucket: string;
+  n: number;
+  median_age_days: number;
+  observed_f: number;
+  fitted_f: number;
+}
+
+/** The survival-Weibull odds fit, or its flat-hazard fallback when unstable. */
+export interface WeibullFit {
+  lambda_days: number;
+  k: number;
+  sse: number;
+  /** True when the Weibull fit failed its stability checks and the flat hazard is used. */
+  fallback: boolean;
+  fallback_reason: string;
+  /** The flat 1-year probability used under the fallback (and as a sensitivity leg). */
+  flat_p1y: number;
+  buckets: WeibullBucket[];
+}
+
+/** Leave-one-out held-out error of one predictor, as multiplicative factors. */
+export interface LooResult {
+  label: string;
+  median_error_x: number;
+  p80_error_x: number;
+  n: number;
+}
+
+/** The held-out evidence panel: the model, two baselines and the placebo control. */
+export interface LooValidation {
+  model: LooResult;
+  starter_multiple: LooResult;
+  category_median_multiple: LooResult;
+  /** Log market caps shuffled with a fixed seed before fitting: a control that must do worse. */
+  placebo_shuffled_target: LooResult;
+}
+
+/** A costed farm verdict for one row, under the stated assumptions. */
+export interface FarmEconomics {
+  capital_usd: number;
+  gas_usd: number;
+  friction_usd: number;
+  total_cost_usd: number;
+  hours: number;
+  breakeven_odds: number;
+  net_usd: number;
+  net_per_hour_usd: number;
+}
+
+/** One row's top 10 under each odds assumption, for the sensitivity panel. */
+export interface OddsSensitivity {
+  weibull_top10: string[];
+  flat_top10: string[];
+  bucket_top10: string[];
+  /** How many of the Weibull top 10 stay in the top 10 under each other assumption. */
+  flat_overlap_top10: number;
+  bucket_overlap_top10: number;
+  weibull_total_usd: number;
+  flat_total_usd: number;
+  bucket_total_usd: number;
+}
+
+/** The integrity strip: every one of the snapshot's protocols accounted for. */
+export interface IntegrityCounts {
+  total: number;
+  pre_token: number;
+  live_token: number;
+  board: number;
+  live_shown: number;
+  set_aside: number;
+  watchlist: number;
+  early: number;
+}
+
 /** A farm step: the action, what it costs, and how long it takes. */
 export interface FarmStep {
   text: string;
@@ -130,6 +241,7 @@ export interface ModelDetail {
   implied_before_odds_usd: number;
   expected_raw_usd: number;
   age_days: number | null;
+  farm: FarmEconomics;
 }
 
 /** One row of board.json: the ranked board's row. */
@@ -153,6 +265,20 @@ export interface BoardRow {
   farm_steps: string[];
 }
 
+/** One live-token protocol priced nearest to a board row, for per-row checking. */
+export interface NearestPeer {
+  slug: string;
+  name: string;
+  category: string | null;
+  tvl_usd: number;
+  mcap_usd: number;
+  /** Market cap / TVL of the peer (circulating market cap only — the snapshot carries nothing else). */
+  mcap_tvl_ratio: number;
+  /** log(mcap) minus the fitted curve at the peer's TVL. */
+  residual: number;
+  same_category: boolean;
+}
+
 /** The dashboard's compact view of one row, with the farm plan generated in the page. */
 export interface RadarRow {
   rank: number;
@@ -166,6 +292,10 @@ export interface RadarRow {
   implied_value_usd: number;
   watchlist: boolean;
   model: ModelDetail;
+  /** high: >=10 live peers in the category; medium: 3-9; low: <3. */
+  confidence: 'high' | 'medium' | 'low';
+  category_peers: number;
+  nearest_peers: NearestPeer[];
 }
 
 /** A live-token protocol: it already trades, so the board shows the market's own value. */
@@ -206,10 +336,16 @@ export interface RadarData {
   calibration: CurveFit;
   category_factors: CategoryFactor[];
   odds_buckets: OddsBucket[];
+  weibull: WeibullFit;
+  loo: LooValidation;
+  sensitivity: OddsSensitivity;
+  integrity: IntegrityCounts;
+  farm_assumptions: string;
   watchlist_size: number;
   board_size: number;
   early_size: number;
   live_size: number;
+  live_all_size: number;
   set_aside_size: number;
   total_expected_usd: number;
   median_expected_usd: number;
@@ -333,7 +469,9 @@ export function categoryFactors(protocols: SnapshotProtocol[], fit: CurveFit, mo
   return out;
 }
 
-/** Full odds tables: bucket rates plus (bucket x category) cell rates, shrunk toward the bucket. */
+/** Full odds tables: bucket rates plus (bucket x category) cell rates, shrunk toward the bucket.
+ * Kept ONLY as the v1 bucket-share leg of the ranking-sensitivity panel; the board
+ * itself no longer ranks on these shares (see fitWeibullOdds). */
 export interface OddsTables {
   buckets: OddsBucket[];
   cells: Map<string, { n: number; rate: number }>;
@@ -361,8 +499,9 @@ export function fitOddsTables(snapshot: Snapshot, model: ModelConstants = MODEL)
   return { buckets, cells };
 }
 
-/** A protocol's launch odds: its (bucket x category) cell shrunk toward its bucket rate. */
-export function launchOdds(p: SnapshotProtocol, asOf: string, tables: OddsTables, model: ModelConstants = MODEL): number {
+/** A protocol's v1-style launch odds: its (bucket x category) cell shrunk toward its bucket rate.
+ * Sensitivity leg only; the board uses the Weibull odds below. */
+export function legacyBucketOdds(p: SnapshotProtocol, asOf: string, tables: OddsTables, model: ModelConstants = MODEL): number {
   const bucket = ageBucket(ageDays(asOf, p.listed_at), model);
   const bucketRate = tables.buckets.find((b) => b.bucket === bucket)?.rate ?? 0.5;
   const cell = tables.cells.get(`${bucket}|${p.category ?? 'Other'}`);
@@ -373,13 +512,125 @@ export function launchOdds(p: SnapshotProtocol, asOf: string, tables: OddsTables
   return Math.min(model.odds_cap, Math.max(model.odds_floor, odds));
 }
 
+/** Weibull survival of a protocol that has run `ageDays` with no token yet. */
+function weibullSurvival(age: number, fit: WeibullFit): number {
+  return Math.exp(-((Math.max(0, age) / fit.lambda_days) ** fit.k));
+}
+
+/** Conditional 1-year launch probability for a survivor of age `age`. */
+export function weibullP1y(age: number | null, fit: WeibullFit, model: ModelConstants = MODEL): number {
+  const a = age ?? model.unknown_age_days;
+  const p = fit.fallback ? fit.flat_p1y : 1 - weibullSurvival(a + 365, fit) / weibullSurvival(a, fit);
+  return Math.min(model.odds_cap, Math.max(model.odds_floor, p));
+}
+
+/**
+ * Fit the survival-Weibull odds: least-squares fit of F(a) = 1 - exp(-(a/lambda)^k)
+ * to the five observed age-bucket token shares, bucket centres = median protocol
+ * age in the bucket, grid search over lambda and k. Stability: k must land in
+ * 0.3..3 and the 1-year probability at age 10y must stay >= 0.05, or the model
+ * falls back to a flat hazard (one constant 1-year probability from the overall
+ * prevalence at the median protocol age) and reports the fallback.
+ */
+export function fitWeibullOdds(snapshot: Snapshot, model: ModelConstants = MODEL): WeibullFit {
+  const bucketNames = ['0-180d', '180-365d', '365-730d', '730-1100d', '>1100d'];
+  const buckets: WeibullBucket[] = bucketNames.map((bucket) => {
+    const members = snapshot.protocols.filter((p) => ageBucket(ageDays(snapshot.as_of, p.listed_at), model) === bucket);
+    const ages = members.map((p) => ageDays(snapshot.as_of, p.listed_at)).filter((a): a is number => a !== null);
+    const withToken = members.filter((p) => !isPreToken(p)).length;
+    return { bucket, n: members.length, median_age_days: ages.length === 0 ? 365 : median(ages), observed_f: members.length === 0 ? 0 : withToken / members.length, fitted_f: 0 };
+  });
+  // Flat hazard from the overall prevalence at the median protocol age.
+  const allAges = snapshot.protocols.map((p) => ageDays(snapshot.as_of, p.listed_at)).filter((a): a is number => a !== null);
+  const overallF = snapshot.protocols.length === 0 ? 0 : snapshot.protocols.filter((p) => !isPreToken(p)).length / snapshot.protocols.length;
+  const medianAgeAll = allAges.length === 0 ? 365 : median(allAges);
+  const hazardPerDay = overallF >= 1 || medianAgeAll <= 0 ? 0 : -Math.log(1 - overallF) / medianAgeAll;
+  const flatP1y = 1 - Math.exp(-hazardPerDay * 365);
+  let bestSse = Number.POSITIVE_INFINITY;
+  let bestLambda = 900;
+  let bestK = 0.5;
+  for (let lambda = 100; lambda <= 5000; lambda += 10) {
+    for (let ki = 30; ki <= 300; ki += 1) {
+      const k = ki / 100;
+      let sse = 0;
+      for (const b of buckets) sse += (1 - Math.exp(-((b.median_age_days / lambda) ** k)) - b.observed_f) ** 2;
+      if (sse < bestSse) { bestSse = sse; bestLambda = lambda; bestK = k; }
+    }
+  }
+  const fit: WeibullFit = {
+    lambda_days: bestLambda,
+    k: bestK,
+    sse: Math.round(bestSse * 1e4) / 1e4,
+    fallback: false,
+    fallback_reason: '',
+    flat_p1y: Math.round(flatP1y * 1e4) / 1e4,
+    buckets: buckets.map((b) => ({ ...b, fitted_f: Math.round((1 - Math.exp(-((b.median_age_days / bestLambda) ** bestK))) * 1e4) / 1e4, observed_f: Math.round(b.observed_f * 1e4) / 1e4 })),
+  };
+  // Stability checks: a shape outside 0.3..3, or a 1-year probability at 10 years
+  // below 0.05, means the fit collapsed onto a bucket artefact — use the flat hazard.
+  const p10y = 1 - weibullSurvival(3650 + 365, fit) / weibullSurvival(3650, fit);
+  if (fit.k < 0.3 || fit.k > 3) {
+    fit.fallback = true;
+    fit.fallback_reason = `Weibull shape k=${fit.k.toFixed(2)} outside 0.3..3: the fit is not trusted, flat hazard used.`;
+  } else if (p10y < 0.05) {
+    fit.fallback = true;
+    fit.fallback_reason = `Weibull 1-year probability at age 10y is ${(p10y * 100).toFixed(1)}% (<5%): the fit collapses old survivors, flat hazard used.`;
+  }
+  return fit;
+}
+
+/** A protocol's launch odds under radar-4: the Weibull (or flat-fallback) 1-year probability. */
+export function launchOdds(p: SnapshotProtocol, asOf: string, fit: WeibullFit, model: ModelConstants = MODEL): number {
+  return weibullP1y(ageDays(asOf, p.listed_at), fit, model);
+}
+
+/** Typical gas in dollars for one transaction on the protocol's main chain. */
+export function gasUsd(chain: string): number {
+  if (chain === 'Ethereum') return 8;
+  if (chain === 'Base' || chain === 'Arbitrum' || chain === 'Optimism') return 0.5;
+  if (chain === 'Solana') return 0.05;
+  if (chain === 'Binance') return 0.3;
+  return 2;
+}
+
+/**
+ * The costed farm verdict: gas for the setup transactions plus one action a week
+ * over the hold, friction of 35bps on entry and again on exit, against the time
+ * the plan takes. Break-even odds = total cost / implied value before odds;
+ * net $/hour = (implied x odds - total cost) / hours. All inputs are the
+ * snapshot's own (capital tier by TVL, gas by chain, hold by age) plus the
+ * stated assumptions — no outside price is ever claimed.
+ */
+export function farmEconomics(p: SnapshotProtocol, age: number | null, impliedBeforeUsd: number, odds: number, model: ModelConstants = MODEL): FarmEconomics {
+  const capital = capitalFor(p);
+  const hold = holdDaysFor(age);
+  const gasPerTx = gasUsd(chainOf(p));
+  const txs = model.farm_setup_txs + Math.ceil(hold / 7);
+  const gas = Math.round(txs * gasPerTx * 100) / 100;
+  const friction = Math.round(capital * (model.farm_friction_bps / 10000) * 2 * 100) / 100;
+  const totalCost = Math.round((gas + friction) * 100) / 100;
+  const minutes = model.farm_setup_minutes + Math.ceil(hold / 7) * model.farm_weekly_minutes + model.farm_claim_minutes;
+  const hours = Math.round((minutes / 60) * 100) / 100;
+  const net = Math.round((impliedBeforeUsd * odds - totalCost) * 100) / 100;
+  return {
+    capital_usd: capital,
+    gas_usd: gas,
+    friction_usd: friction,
+    total_cost_usd: totalCost,
+    hours,
+    breakeven_odds: impliedBeforeUsd > 0 ? Math.round((totalCost / impliedBeforeUsd) * 1e6) / 1e6 : 1,
+    net_usd: net,
+    net_per_hour_usd: hours > 0 ? Math.round((net / hours) * 100) / 100 : 0,
+  };
+}
+
 /** The curve value, the multipliers and the expected value one protocol gets. */
 export function scoreProtocol(
   p: SnapshotProtocol,
   asOf: string,
   fit: CurveFit,
   factors: Map<string, number>,
-  tables: OddsTables,
+  weibull: WeibullFit,
   model: ModelConstants = MODEL,
 ): ModelDetail {
   const age = ageDays(asOf, p.listed_at);
@@ -392,7 +643,7 @@ export function scoreProtocol(
   const curveValue = Math.exp(fit.intercept + fit.slope * Math.log(Math.max(1, p.tvl_usd)));
   const catFactor = factors.get(p.category ?? 'Other') ?? 1;
   const impliedBefore = Math.max(1, Math.round(curveValue * catFactor * growthMult * maturityMult * breadthMult));
-  const odds = launchOdds(p, asOf, tables, model);
+  const odds = launchOdds(p, asOf, weibull, model);
   const expectedRaw = impliedBefore * odds;
   return {
     curve_value_usd: Math.max(1, Math.round(curveValue)),
@@ -408,6 +659,7 @@ export function scoreProtocol(
     implied_before_odds_usd: impliedBefore,
     expected_raw_usd: Math.round(expectedRaw * 100) / 100,
     age_days: age,
+    farm: farmEconomics(p, age, impliedBefore, odds, model),
   };
 }
 
@@ -569,12 +821,12 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
   const fit = fitCurve(snapshot.protocols);
   const factors = categoryFactors(snapshot.protocols, fit, model);
   const factorMap = new Map(factors.map((f) => [f.category, f.factor]));
-  const tables = fitOddsTables(snapshot, model);
+  const weibull = fitWeibullOdds(snapshot, model);
   const watchlist = new Set(snapshot.watchlist);
   const scored = snapshot.protocols
     .filter((p) => isBoardable(p))
     .map((p) => {
-      const detail = scoreProtocol(p, snapshot.as_of, fit, factorMap, tables, model);
+      const detail = scoreProtocol(p, snapshot.as_of, fit, factorMap, weibull, model);
       return { p, detail };
     });
   scored.sort(
@@ -614,8 +866,8 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
   });
 }
 
-/** A board row's compact form for data.js, with the farm plan generated in the page. */
-export function radarRow(row: BoardRow): RadarRow {
+/** A row's compact form for data.js, with the farm plan generated in the page. */
+export function radarRow(row: BoardRow, peers: NearestPeer[], confidence: 'high' | 'medium' | 'low', categoryPeers: number): RadarRow {
   return {
     rank: row.rank,
     slug: row.slug,
@@ -628,7 +880,157 @@ export function radarRow(row: BoardRow): RadarRow {
     implied_value_usd: row.implied_value_usd,
     watchlist: row.watchlist,
     model: row.model,
+    confidence,
+    category_peers: categoryPeers,
+    nearest_peers: peers,
   };
+}
+
+/** Live-token comparables: the curve's training set (non-CEX, positive mcap and TVL). */
+function comparables(protocols: SnapshotProtocol[]): SnapshotProtocol[] {
+  return protocols.filter((p) => !isPreToken(p) && p.category !== 'CEX' && p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0);
+}
+
+/** Least squares log(mcap) on log(TVL) over an explicit list (LOO reuses it).
+ * `ys` overrides the targets: the placebo passes shuffled log market caps. */
+function fitCurveOn(comps: SnapshotProtocol[], ys?: number[]): CurveFit {
+  const n = comps.length;
+  const xs = comps.map((p) => Math.log(p.tvl_usd));
+  const logYs = ys ?? comps.map((p) => Math.log(p.mcap_usd!));
+  const mx = xs.reduce((a, b) => a + b, 0) / n;
+  const my = logYs.reduce((a, b) => a + b, 0) / n;
+  let sxy = 0;
+  let sxx = 0;
+  let sst = 0;
+  for (let i = 0; i < n; i++) {
+    sxy += (xs[i]! - mx) * (logYs[i]! - my);
+    sxx += (xs[i]! - mx) ** 2;
+    sst += (logYs[i]! - my) ** 2;
+  }
+  const slope = sxx === 0 ? 0 : sxy / sxx;
+  const intercept = my - slope * mx;
+  let ssr = 0;
+  for (let i = 0; i < n; i++) ssr += (logYs[i]! - (intercept + slope * xs[i]!)) ** 2;
+  return { intercept, slope, r2: sst === 0 ? 0 : 1 - ssr / sst, n };
+}
+
+/** Shrunk category factors over an explicit list, with explicit category labels.
+ * `ys` overrides the targets (the placebo passes shuffled log market caps). */
+function factorsOn(comps: SnapshotProtocol[], fit: CurveFit, labels: string[], shrinkK: number, ys?: number[]): Map<string, number> {
+  const byCat = new Map<string, number[]>();
+  for (let i = 0; i < comps.length; i++) {
+    const p = comps[i]!;
+    const target = ys === undefined ? Math.log(p.mcap_usd!) : ys[i]!;
+    const residual = target - (fit.intercept + fit.slope * Math.log(p.tvl_usd));
+    const arr = byCat.get(labels[i]!) ?? [];
+    arr.push(residual);
+    byCat.set(labels[i]!, arr);
+  }
+  const out = new Map<string, number>();
+  for (const [cat, residuals] of byCat) {
+    const shrunk = (residuals.length / (residuals.length + shrinkK)) * median(residuals);
+    out.set(cat, Math.exp(shrunk));
+  }
+  return out;
+}
+
+/** Deterministic PRNG (mulberry32) so the placebo shuffle is the same every run. */
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** Median and p80 of multiplicative errors, as a LooResult. */
+function looResult(label: string, errors: number[]): LooResult {
+  const mults = errors.map((e) => Math.exp(e)).sort((a, b) => a - b);
+  const mid = Math.floor(mults.length / 2);
+  const med = mults.length % 2 === 1 ? mults[mid]! : (mults[mid - 1]! + mults[mid]!) / 2;
+  const p80 = mults[Math.min(mults.length - 1, Math.floor(0.8 * mults.length))]!;
+  return { label, median_error_x: Math.round(med * 100) / 100, p80_error_x: Math.round(p80 * 100) / 100, n: errors.length };
+}
+
+/**
+ * Leave-one-out held-out validation, computed from the snapshot at runtime.
+ * The model: refit curve + category factors (k=10) without the held-out protocol
+ * and predict its market cap. Baselines: the starter's fixed 0.25 x TVL multiple
+ * and the per-category median mcap/TVL multiple. Placebo: the same LOO with the
+ * protocols' log market caps shuffled under a fixed seed before fitting — a
+ * control that must do much worse, or the curve is fitting noise. (Shuffling the
+ * category labels alone barely moves the median error, because the category
+ * factor is heavily shrunk; the shuffled-target control is the honest one.)
+ */
+export function looValidation(snapshot: Snapshot, model: ModelConstants = MODEL): LooValidation {
+  const comps = comparables(snapshot.protocols);
+  const labels = comps.map((p) => p.category ?? 'Other');
+  const logMcaps = comps.map((p) => Math.log(p.mcap_usd!));
+  const modelErrors: number[] = [];
+  const starterErrors: number[] = [];
+  const ratioErrors: number[] = [];
+  const placeboErrors: number[] = [];
+  // Placebo targets: one fixed-seed shuffle of the log market caps.
+  const shuffledY = [...logMcaps];
+  const rand = mulberry32(20261114);
+  for (let i = shuffledY.length - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    [shuffledY[i], shuffledY[j]] = [shuffledY[j]!, shuffledY[i]!];
+  }
+  for (let i = 0; i < comps.length; i++) {
+    const held = comps[i]!;
+    const train = comps.filter((_, j) => j !== i);
+    const trainLabels = labels.filter((_, j) => j !== i);
+    const trainShuffledY = shuffledY.filter((_, j) => j !== i);
+    const fit = fitCurveOn(train);
+    const factors = factorsOn(train, fit, trainLabels, model.category_shrink_k);
+    const placeboFit = fitCurveOn(train, trainShuffledY);
+    const placeboFactors = factorsOn(train, placeboFit, trainLabels, model.category_shrink_k, trainShuffledY);
+    const actual = Math.log(held.mcap_usd!);
+    const curvePred = fit.intercept + fit.slope * Math.log(held.tvl_usd);
+    modelErrors.push(Math.abs(curvePred + Math.log(factors.get(labels[i]!) ?? 1) - actual));
+    const placeboPred = placeboFit.intercept + placeboFit.slope * Math.log(held.tvl_usd);
+    placeboErrors.push(Math.abs(placeboPred + Math.log(placeboFactors.get(labels[i]!) ?? 1) - actual));
+    starterErrors.push(Math.abs(Math.log(0.25 * held.tvl_usd) - actual));
+    const sameCat = train.filter((p) => (p.category ?? 'Other') === labels[i]!);
+    const pool = sameCat.length > 0 ? sameCat : train;
+    const ratio = median(pool.map((p) => p.mcap_usd! / p.tvl_usd));
+    ratioErrors.push(Math.abs(Math.log(ratio * held.tvl_usd) - actual));
+  }
+  return {
+    model: looResult('radar-4 curve + category factor (k=10)', modelErrors),
+    starter_multiple: looResult('starter fixed multiple 0.25 x TVL', starterErrors),
+    category_median_multiple: looResult('per-category median mcap/TVL', ratioErrors),
+    placebo_shuffled_target: looResult('placebo: market caps shuffled (seed 20261114)', placeboErrors),
+  };
+}
+
+/** The three live-token protocols priced nearest to a board row (same category first). */
+export function nearestPeers(row: BoardRow, snapshot: Snapshot, fit: CurveFit): NearestPeer[] {
+  const comps = comparables(snapshot.protocols);
+  const logTvl = Math.log(Math.max(1, row.tvl_usd));
+  const scored = comps
+    .filter((p) => p.slug !== row.slug)
+    .map((p) => ({
+      p,
+      same: (p.category ?? 'Other') === (row.category ?? 'Other'),
+      dist: Math.abs(Math.log(p.tvl_usd) - logTvl),
+    }))
+    .sort((a, b) => (a.same === b.same ? a.dist - b.dist : a.same ? -1 : 1))
+    .slice(0, 3);
+  return scored.map(({ p, same }) => ({
+    slug: p.slug,
+    name: p.name,
+    category: p.category,
+    tvl_usd: p.tvl_usd,
+    mcap_usd: p.mcap_usd!,
+    mcap_tvl_ratio: Math.round((p.mcap_usd! / p.tvl_usd) * 1000) / 1000,
+    residual: round4(Math.log(p.mcap_usd!) - (fit.intercept + fit.slope * Math.log(p.tvl_usd))),
+    same_category: same,
+  }));
 }
 
 /** Everything the dashboard renders, from the snapshot. */
@@ -636,7 +1038,11 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
   const board = buildBoard(snapshot, model);
   const fit = fitCurve(snapshot.protocols);
   const factors = categoryFactors(snapshot.protocols, fit, model);
+  const factorMap = new Map(factors.map((f) => [f.category, f.factor]));
+  const factorN = new Map(factors.map((f) => [f.category, f.n]));
   const tables = fitOddsTables(snapshot, model);
+  const weibull = fitWeibullOdds(snapshot, model);
+  const loo = looValidation(snapshot, model);
   const live = liveRows(snapshot);
   const setAside = setAsideRows(snapshot);
   const early = board.filter((r) => !r.watchlist).length;
@@ -652,6 +1058,46 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     .map(([category, t]) => ({ category, rows: t.rows, expected_usd: t.expected }))
     .sort((a, b) => b.expected_usd - a.expected_usd);
   const sortedExpected = board.map((r) => r.implied_value_usd).sort((a, b) => a - b);
+  // Ranking sensitivity: the same implied values under three odds assumptions.
+  const bySlug = new Map(snapshot.protocols.map((p) => [p.slug, p]));
+  const rankUnder = (expectedOf: (r: BoardRow) => number): { top10: string[]; total: number } => {
+    const scored = board.map((r) => ({ name: r.name, slug: r.slug, expected: expectedOf(r) }));
+    scored.sort((a, b) => b.expected - a.expected || (a.slug < b.slug ? -1 : 1));
+    return { top10: scored.slice(0, 10).map((s) => s.name), total: Math.round(scored.reduce((a, s) => a + s.expected, 0)) };
+  };
+  const w = rankUnder((r) => r.model.expected_raw_usd);
+  const f = rankUnder((r) => r.model.implied_before_odds_usd * weibull.flat_p1y);
+  const b = rankUnder((r) => {
+    const p = bySlug.get(r.slug);
+    return p === undefined ? r.model.expected_raw_usd : r.model.implied_before_odds_usd * legacyBucketOdds(p, snapshot.as_of, tables, model);
+  });
+  const sensitivity: OddsSensitivity = {
+    weibull_top10: w.top10,
+    flat_top10: f.top10,
+    bucket_top10: b.top10,
+    flat_overlap_top10: w.top10.filter((n) => f.top10.includes(n)).length,
+    bucket_overlap_top10: w.top10.filter((n) => b.top10.includes(n)).length,
+    weibull_total_usd: w.total,
+    flat_total_usd: f.total,
+    bucket_total_usd: b.total,
+  };
+  const liveAll = snapshot.protocols.filter((p) => !isPreToken(p)).length;
+  const preToken = snapshot.protocols.filter((p) => isPreToken(p)).length;
+  const integrity: IntegrityCounts = {
+    total: snapshot.protocols.length,
+    pre_token: preToken,
+    live_token: liveAll,
+    board: board.length,
+    live_shown: live.length,
+    set_aside: setAside.length,
+    watchlist: snapshot.watchlist.length,
+    early,
+  };
+  const rows: RadarRow[] = board.map((r) => {
+    const nPeers = factorN.get(r.category ?? 'Other') ?? 0;
+    const confidence: 'high' | 'medium' | 'low' = nPeers >= 10 ? 'high' : nPeers >= 3 ? 'medium' : 'low';
+    return radarRow(r, nearestPeers(r, snapshot, fit), confidence, nPeers);
+  });
   const radar: RadarData = {
     as_of: snapshot.as_of,
     source: snapshot.source,
@@ -661,14 +1107,21 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     calibration: fit,
     category_factors: factors,
     odds_buckets: tables.buckets,
+    weibull,
+    loo,
+    sensitivity,
+    integrity,
+    farm_assumptions:
+      'Farm verdict assumptions (stated, not hidden): capital by TVL tier ($250 at >=$5B, $150 at >=$1B, $100 at >=$100M, $50 below); gas per transaction by main chain (Ethereum $8, Base/Arbitrum/Optimism $0.50, Solana $0.05, BSC $0.30, other $2); 3 setup transactions plus 1 action a week over the hold (60d if age <180d, 45d if <365d, 30d otherwise); 35bps friction on entry and again on exit; time = 35 min setup + 10 min a week + 15 min claim/log. Default pool fee $0. Break-even odds = total cost / implied value before odds; net $/hour = (implied x odds - total cost) / hours.',
     watchlist_size: snapshot.watchlist.length,
     board_size: board.length,
     early_size: early,
     live_size: live.length,
+    live_all_size: liveAll,
     set_aside_size: setAside.length,
     total_expected_usd: board.reduce((a, r) => a + r.implied_value_usd, 0),
     median_expected_usd: median(sortedExpected),
-    rows: board.map(radarRow),
+    rows,
     live,
     set_aside: setAside,
     category_totals: categoryTotals,

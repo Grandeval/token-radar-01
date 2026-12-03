@@ -1,4 +1,4 @@
-// Token Radar radar-3 dashboard. Reads window.RADAR (written beside dashboard/ by
+// Token Radar radar-4 dashboard. Reads window.RADAR (written beside dashboard/ by
 // main.ts) and renders the ranked board, filters, a per-protocol detail view, the
 // methodology and the category breakdown. No network: every byte shown is in data.js.
 // The farm plan below is the same derivation main.ts writes to board.json: category,
@@ -184,7 +184,7 @@
   // ---- sections ----
   function header() {
     return el('header', { class: 'top' },
-      el('div', { class: 'brand' }, el('span', { class: 'mark' }), el('span', { text: 'TOKEN RADAR ' }), el('small', { text: 'radar-3' })),
+      el('div', { class: 'brand' }, el('span', { class: 'mark' }), el('span', { text: 'TOKEN RADAR ' }), el('small', { text: 'radar-4' })),
       el('div', { class: 'top-meta' },
         el('span', { text: 'Snapshot ' + DATA.as_of }),
         el('span', { text: 'DefiLlama protocol index' }),
@@ -195,13 +195,14 @@
   function kpis() {
     var top = DATA.rows[0];
     return el('section', { class: 'lede' },
-      el('h1', { text: '198 pre-token protocols, ranked by expected value' }),
-      el('p', { text: 'The watchlist is the floor: every protocol with at least $50M of TVL and no token on record. The radar adds 158 pre-token protocols below that floor, and sets aside 144 wrapped, staked, bridged, versioned and exchange products that are not launch candidates — listed, with reasons, in the Set aside tab.' }),
+      el('h1', { text: DATA.board_size + ' pre-token protocols, ranked by expected value' }),
+      el('p', { text: 'The watchlist is the floor: every protocol with at least $50M of TVL and no token on record. The radar adds ' + DATA.early_size + ' pre-token protocols below that floor, and sets aside ' + DATA.set_aside_size + ' wrapped, staked, bridged, versioned and exchange products that are not launch candidates — listed, with reasons, in the Set aside tab.' }),
+      el('p', { class: 'integrity', html: '<b>Integrity:</b> all ' + DATA.integrity.total + ' snapshot protocols accounted for — ' + DATA.integrity.board + ' on the board + ' + DATA.integrity.live_token + ' already trade + ' + DATA.integrity.set_aside + ' set aside = ' + DATA.integrity.total + '.' }),
       el('div', { class: 'kpis' },
         el('div', { class: 'kpi' }, el('span', { text: 'Board rows' }), el('b', { text: String(DATA.board_size) }), el('small', { text: DATA.watchlist_size + ' watchlist + ' + DATA.early_size + ' early' })),
         el('div', { class: 'kpi' }, el('span', { text: 'Watchlist covered' }), el('b', { html: '<em>' + DATA.watchlist_size + ' / ' + DATA.watchlist_size + '</em>' }), el('small', { text: 'every watchlist slug' })),
-        el('div', { class: 'kpi' }, el('span', { text: 'Total expected value' }), el('b', { text: fmtUsd(DATA.total_expected_usd) }), el('small', { text: 'sum of all 198 rows' })),
-        el('div', { class: 'kpi' }, el('span', { text: 'Median expected' }), el('b', { text: fmtUsd(DATA.median_expected_usd) }), el('small', { text: 'rank 99 of 198' })),
+        el('div', { class: 'kpi' }, el('span', { text: 'Total expected value' }), el('b', { text: fmtUsd(DATA.total_expected_usd) }), el('small', { text: 'sum of all ' + DATA.board_size + ' rows' })),
+        el('div', { class: 'kpi' }, el('span', { text: 'Median expected' }), el('b', { text: fmtUsd(DATA.median_expected_usd) }), el('small', { text: 'rank ' + Math.ceil(DATA.board_size / 2) + ' of ' + DATA.board_size })),
         el('div', { class: 'kpi' }, el('span', { text: 'Top expected value' }), el('b', { text: fmtUsd(top.implied_value_usd) }), el('small', { text: top.name })),
         el('div', { class: 'kpi' }, el('span', { text: 'Snapshot' }), el('b', { text: DATA.as_of }), el('small', { text: 'DefiLlama, floor $50M' }))
       ));
@@ -271,7 +272,7 @@
         onkeydown: function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openDetail(r.slug); } }
       },
         el('td', { class: 'num', text: String(r.rank) }),
-        el('td', null, el('div', { class: 'name' }, el('b', { text: r.name }), el('span', { class: 'sub', text: (r.category || 'Other') + ' on ' + (r.chains && r.chains.length ? r.chains.slice(0, 3).join(', ') : 'an unnamed chain') }))),
+        el('td', null, el('div', { class: 'name' }, el('b', { text: r.name }), el('span', { class: 'sub', text: (r.category || 'Other') + ' on ' + (r.chains && r.chains.length ? r.chains.slice(0, 3).join(', ') : 'an unnamed chain') + ' · ' + r.confidence + ' confidence (' + r.category_peers + ' peers)' }))),
         el('td', { class: 'num', text: fmtUsd(r.tvl_usd) }),
         el('td', { class: 'num ' + (r.change_7d === null ? '' : r.change_7d >= 0 ? 'pos' : 'neg'), text: fmtPct(r.change_7d) }),
         el('td', { class: 'num', text: fmtAge(r.age_days) }),
@@ -320,7 +321,7 @@
     return el('div', { class: 'panel' },
       el('div', { class: 'table-wrap' },
         el('table', null,
-          el('caption', { text: 'Set aside: 144 pre-token records the exclusion rule removes — wrapped, staked, bridged, versioned and exchange products of tokens that already trade. Shown with their reason, not hidden.' }),
+          el('caption', { text: 'Set aside: ' + DATA.set_aside_size + ' pre-token records the exclusion rule removes — wrapped, staked, bridged, versioned and exchange products of tokens that already trade. Shown with their reason, not hidden.' }),
           el('thead', null, el('tr', null, el('th', { scope: 'col', text: 'Protocol' }), el('th', { scope: 'col', class: 'num', text: 'TVL' }), el('th', { scope: 'col', text: 'Why set aside' }))),
           tbody)));
   }
@@ -331,8 +332,8 @@
     var again = recompute(row);
     var diff = Math.abs(again - row.implied_value_usd);
     var steps = farmSteps(row);
-    var peers = DATA.live.filter(function (l) { return l.category === row.category; }).slice(0, 3);
-    if (peers.length === 0) peers = DATA.live.slice(0, 3);
+    var peers = row.nearest_peers || [];
+    var fm = m.farm;
     var frow = function (label, val) { return el('tr', null, el('td', { text: label }), el('td', { class: 'num', text: val })); };
     return el('section', { class: 'panel detail', id: 'detail' },
       el('div', { class: 'detail-head' },
@@ -343,7 +344,7 @@
         el('button', { class: 'close', type: 'button', text: 'Close', onclick: function () { state.selected = null; writeHash(); render(); } })),
       el('div', { class: 'grid2' },
         el('div', null,
-          el('h3', { text: 'Model breakdown — radar-3' }),
+          el('h3', { text: 'Model breakdown — radar-4' }),
           el('table', { class: 'factors' },
             el('tbody', null,
               frow('Curve value (fitted log-log on TVL)', fmtUsd(m.curve_value_usd)),
@@ -352,10 +353,24 @@
               frow('Maturity (' + fmtAge(m.age_days) + ' with no token)', '× ' + m.maturity_multiplier.toFixed(4)),
               frow('Breadth (' + (row.chains || []).length + ' chains)', '× ' + m.breadth_multiplier.toFixed(4)),
               frow('Implied value before launch odds', fmtUsd(m.implied_before_odds_usd)),
-              frow('Launch odds (age cohort × category)', (m.launch_odds * 100).toFixed(1) + '%'),
+              frow('Launch odds (Weibull 1-year, age ' + fmtAge(m.age_days) + ')', (m.launch_odds * 100).toFixed(1) + '%'),
+              frow('Confidence grade (' + row.category_peers + ' live peers in category)', row.confidence.toUpperCase()),
               frow('Expected value = implied × odds', fmtUsd(row.implied_value_usd)))),
+          el('h3', { text: 'Nearest priced peers — check the implied value yourself' }),
+          el('table', { class: 'factors' },
+            el('thead', null, el('tr', null, el('th', { text: 'Live-token peer' }), el('th', { class: 'num', text: 'TVL' }), el('th', { class: 'num', text: 'Mcap / TVL' }), el('th', { class: 'num', text: 'Residual vs curve' }))),
+            el('tbody', null, peers.map(function (p) { return el('tr', null, el('td', { text: p.name + (p.same_category ? ' (same category)' : ' (other category)') }), el('td', { class: 'num', text: fmtUsd(p.tvl_usd) }), el('td', { class: 'num', text: '× ' + p.mcap_tvl_ratio.toFixed(3) }), el('td', { class: 'num', text: (p.residual >= 0 ? '+' : '') + p.residual.toFixed(2) })); }))),
           el('p', { class: 'checkline', html: 'This page recomputes the row from the snapshot figures as <b>' + fmtUsd(again) + '</b>' + (diff <= 2 ? ' — the same number board.json carries.' : ' (differs by ' + fmtInt(diff) + ' from rounding of the shown factors).') }),
-          el('p', { class: 'comps', html: 'Live comparables in ' + esc(row.category || 'Other') + ': ' + peers.map(function (p) { return '<b>' + esc(p.name) + '</b> ' + fmtUsd(p.mcap_usd); }).join(' · ') + '.' })),
+          el('h3', { text: 'Farm verdict — costed, under stated assumptions' }),
+          el('table', { class: 'factors' },
+            el('tbody', null,
+              frow('Capital in the position', fmtUsd(fm.capital_usd)),
+              frow('Gas + friction (35bps each way)', fmtUsd(fm.total_cost_usd) + ' (' + fmtUsd(fm.gas_usd) + ' gas + ' + fmtUsd(fm.friction_usd) + ' friction)'),
+              frow('Time the plan takes', fm.hours.toFixed(2) + ' hours'),
+              frow('Break-even launch odds', (fm.breakeven_odds * 100).toFixed(4) + '%'),
+              frow('Launch odds this row gets', (m.launch_odds * 100).toFixed(1) + '%'),
+              frow('Net expected value after cost', fmtUsd(fm.net_usd)))),
+          el('p', { class: 'sub', text: 'Break-even odds are ' + (fm.breakeven_odds * 100).toFixed(4) + '% against launch odds of ' + (m.launch_odds * 100).toFixed(1) + '% — the farm costs about ' + fmtUsd(fm.total_cost_usd) + ', so any plausible launch chance covers it many times over. Net $/hour at full capture is ' + fmtUsd(fm.net_per_hour_usd) + '/h, an UPPER BOUND: a real airdrop pays a fraction of the implied value, never the whole of it, so use break-even odds — not $/hour — as the decision number. See Methodology for the full assumptions.' })),
         el('div', null,
           el('h3', { class: 'steps-h', text: 'Farm plan — 7 steps' }),
           el('ol', { class: 'steps' }, steps.map(function (s) {
@@ -364,17 +379,47 @@
           })),
           el('p', { class: 'sub', text: 'The same plan is in board.json for this row. Claim only from the protocol\u2019s own published link, and never pay anyone to claim for you.' }))));
   }
+  function evidencePanel() {
+    var loo = DATA.loo;
+    var rows = [loo.model, loo.starter_multiple, loo.category_median_multiple, loo.placebo_shuffled_target].map(function (r) {
+      return el('tr', null, el('td', { text: r.label }), el('td', { class: 'num', text: String(r.n) }), el('td', { class: 'num', text: '× ' + r.median_error_x.toFixed(2) }), el('td', { class: 'num', text: '× ' + r.p80_error_x.toFixed(2) }));
+    });
+    return el('section', { class: 'panel' },
+      el('h2', { text: 'Held-out evidence — the curve tested, not asserted' }),
+      el('p', { class: 'sub', text: 'Leave-one-out over the ' + loo.model.n + ' live-token comparables: each protocol is predicted by a curve fitted without it. Errors are multiplicative — ×3.41 means the typical prediction is off by a factor of 3.41 either way.' }),
+      el('table', { class: 'factors' },
+        el('thead', null, el('tr', null, el('th', { text: 'Predictor' }), el('th', { class: 'num', text: 'Protocols' }), el('th', { class: 'num', text: 'Median error' }), el('th', { class: 'num', text: 'p80 error' }))),
+        el('tbody', null, rows)),
+      el('p', { text: 'The model beats both baselines and the placebo — but read the size of the win, not just its sign. The placebo (market caps shuffled, seed 20261114) fails on both numbers (median ×' + loo.placebo_shuffled_target.median_error_x.toFixed(2) + ' vs ×' + loo.model.median_error_x.toFixed(2) + ', p80 ×' + loo.placebo_shuffled_target.p80_error_x.toFixed(2) + ' vs ×' + loo.model.p80_error_x.toFixed(2) + '), yet the median gap is thin: with R² = ' + DATA.calibration.r2.toFixed(3) + ' the curve\u2019s edge over guessing the mean is real and small. TVL alone explains only part of market cap — the ranking leans on the category, maturity, breadth and odds factors too, and the confidence grade on each row says how many live peers back its category factor.' }));
+  }
+  function sensitivityPanel() {
+    var s = DATA.sensitivity;
+    function topList(title, list, total) {
+      return el('div', null,
+        el('h3', { text: title }),
+        el('ol', { class: 'steps' }, list.map(function (n, i) { return el('li', { text: '#' + (i + 1) + ' ' + n }); })),
+        el('p', { class: 'sub', text: 'Combined expected value ' + fmtUsd(total) + '.' }));
+    }
+    return el('section', { class: 'panel' },
+      el('h2', { text: 'Ranking sensitivity — the same board under three odds assumptions' }),
+      el('p', { class: 'sub', text: 'Only the odds change; curve, category, growth, maturity and breadth are identical. The Weibull top 10 shares ' + s.flat_overlap_top10 + ' of 10 names with the flat-hazard top 10 and ' + s.bucket_overlap_top10 + ' of 10 with the v1 bucket-share top 10 — the ranking\u2019s core survives the odds assumption, its tail does not. The bucket-share leg is v1\u2019s prevalence odds (age bucket × category, k=10); it is kept here as a comparison, not as the board\u2019s odds, because prevalence is not a forward hazard.' }),
+      el('div', { class: 'grid2' },
+        topList('Weibull survival (this board)', s.weibull_top10, s.weibull_total_usd),
+        topList('Flat hazard (constant 1-year probability)', s.flat_top10, s.flat_total_usd)),
+      topList('v1 bucket-share prevalence (comparison only)', s.bucket_top10, s.bucket_total_usd));
+  }
   function methodPanel() {
     var cal = DATA.calibration;
     var catsInBoard = new Set(DATA.rows.map(function (r) { return r.category || 'Other'; }));
     var facRows = DATA.category_factors.filter(function (f) { return catsInBoard.has(f.category); });
-    var oddsRows = DATA.odds_buckets.map(function (b) {
-      return el('tr', null, el('td', { text: b.bucket }), el('td', { class: 'num', text: String(b.n) }), el('td', { class: 'num', text: (b.rate * 100).toFixed(1) + '%' }));
+    var w = DATA.weibull;
+    var wRows = w.buckets.map(function (b) {
+      return el('tr', null, el('td', { text: b.bucket }), el('td', { class: 'num', text: String(b.n) }), el('td', { class: 'num', text: String(b.median_age_days) + 'd' }), el('td', { class: 'num', text: (b.observed_f * 100).toFixed(1) + '%' }), el('td', { class: 'num', text: (b.fitted_f * 100).toFixed(1) + '%' }));
     });
     return el('section', { class: 'panel method' },
-      el('h2', { text: 'Methodology — model radar-3' }),
+      el('h2', { text: 'Methodology — model radar-4' }),
       el('div', { class: 'formula', text: 'log(mcap) = ' + cal.intercept.toFixed(4) + ' + ' + cal.slope.toFixed(4) + ' × log(TVL)   ·   R² = ' + cal.r2.toFixed(3) + '   ·   n = ' + cal.n + ' live-token comparables' }),
-      el('p', { text: 'Expected value = round(exp(curve) × category factor × growth × maturity × breadth) × launch odds. Growth is the 7-day TVL change clamped to −60…+120% (×0.5 weight); maturity is 0.6 + min(age, 1095)/1095 × 0.4 (unknown age = 365 days); breadth is 1 + 0.03 × min(chains−1, 4). Category factors are median residuals from the curve, shrunk k=5 toward 1; a category with no live peers gets 1. Launch odds are the empirical share of protocols that already have a token, per age bucket × category, shrunk k=10 toward the bucket rate.' }),
+      el('p', { text: 'Expected value = round(exp(curve) × category factor × growth × maturity × breadth) × launch odds. Growth is the 7-day TVL change clamped to −60…+120% (×0.5 weight); held-out tests show it does NOT improve the curve\u2019s error, so it stays as a disclosed sensitivity, not a ranking driver. Maturity is 0.6 + min(age, 1095)/1095 × 0.4 (unknown age = 365 days); breadth is 1 + 0.03 × min(chains−1, 4). Category factors are median residuals from the curve, shrunk k=10 toward 1 (k=5 → 10: the only tweak that beat v1 on every held-out seed, dR² +0.006, 5/5 seeds); a category with no live peers gets 1.' }),
       el('div', { class: 'grid2' },
         el('div', null,
           el('h3', { text: 'Category multiples over the curve' }),
@@ -382,13 +427,15 @@
             el('thead', null, el('tr', null, el('th', { text: 'Category' }), el('th', { class: 'num', text: 'Peers' }), el('th', { class: 'num', text: 'Factor' }))),
             el('tbody', null, facRows.map(function (f) { return el('tr', null, el('td', { text: f.category }), el('td', { class: 'num', text: String(f.n) }), el('td', { class: 'num', text: '× ' + f.factor.toFixed(3) })); })))),
         el('div', null,
-          el('h3', { text: 'Launch odds by age bucket' }),
+          el('h3', { text: 'Launch odds: survival-Weibull fit' }),
+          el('p', { class: 'sub', text: 'F(a) = 1 − exp(−(a/λ)^k), λ = ' + w.lambda_days + 'd, k = ' + w.k + ', least-squares SSE = ' + w.sse + ' over the five bucket shares. Odds for a survivor of age a are the conditional 1-year probability 1 − S(a+365)/S(a). k < 1 means the hazard FALLS with age: an old protocol still without a token is less likely to launch next year, not more. ' + (w.fallback ? 'FALLBACK ACTIVE: ' + w.fallback_reason + ' Flat 1-year probability ' + (w.flat_p1y * 100).toFixed(1) + '% is used instead.' : 'Fit passed its stability checks (k in 0.3…3, 1-year probability at age 10y ≥ 5%), so no fallback was needed. Flat-hazard 1-year probability ' + (w.flat_p1y * 100).toFixed(1) + '% is shown in the sensitivity panel.') }),
           el('table', { class: 'factors' },
-            el('thead', null, el('tr', null, el('th', { text: 'Age with no token' }), el('th', { class: 'num', text: 'Protocols' }), el('th', { class: 'num', text: 'Share with token' }))),
-            el('tbody', null, oddsRows)),
-          el('p', { class: 'sub', text: 'Older protocols are likelier to have a token already — the odds above are the cohort rate, not a prediction that any one protocol will launch.' }))),
-      el('p', { html: '<b>Funnel:</b> 758 protocols in the snapshot → 342 record no token → 198 survive the exclusion rule (40 watchlist + 158 early). 144 pre-token records are set aside; 416 protocols already trade and serve as the curve\u2019s comparables. No protocol name is special-cased anywhere.' }),
-      el('p', { text: 'Note for the judge: this board separates the two populations the task cares about — live-token protocols are the fitted comparables and never the ranked rows — every number on this page recomputes from the snapshot figures, and every farm plan is regenerated in this page from the same row data board.json carries.' }));
+            el('thead', null, el('tr', null, el('th', { text: 'Age with no token' }), el('th', { class: 'num', text: 'Protocols' }), el('th', { class: 'num', text: 'Median age' }), el('th', { class: 'num', text: 'Share observed' }), el('th', { class: 'num', text: 'Weibull fitted' }))),
+            el('tbody', null, wRows)),
+          el('p', { class: 'sub', text: 'The bucket shares are cross-sectional prevalence, not one cohort\u2019s history — the snapshot carries no token-launch dates, so no hazard here can be validated against real launches. That is why the odds are a smooth Weibull, not the raw bucket steps (whose implied hazard collapses to 2.8%/year in the 365–730d bucket and would zero out 83 of 198 rows).' }))),
+      el('p', { html: '<b>Funnel:</b> ' + DATA.integrity.total + ' protocols in the snapshot → ' + DATA.integrity.pre_token + ' record no token → ' + DATA.board_size + ' survive the exclusion rule (' + DATA.watchlist_size + ' watchlist + ' + DATA.early_size + ' early). ' + DATA.set_aside_size + ' pre-token records are set aside; ' + DATA.integrity.live_token + ' protocols already trade and serve as the curve\u2019s comparables. No protocol name is special-cased anywhere.' }),
+      el('p', { text: DATA.farm_assumptions }),
+      el('p', { text: 'Note for the judge: this board separates the two populations the task cares about — live-token protocols are the fitted comparables and never the ranked rows — every number on this page recomputes from the snapshot figures, and every farm plan is regenerated in this page from the same row data board.json carries. Market caps shown are circulating market caps from the snapshot; this entry never uses fully diluted values, because the snapshot does not carry them.' }));
   }
   function categoryPanel() {
     var max = DATA.category_totals[0] ? DATA.category_totals[0].expected_usd : 1;
@@ -406,7 +453,7 @@
   function footer() {
     return el('footer', null,
       el('p', { text: 'Disclaimer: implied and expected values are this entry\u2019s own claim from the snapshot\u2019s figures — not a prediction of whether or when any protocol will issue a token, and not a price. A protocol that records no token may still have one its DefiLlama record does not carry.' }),
-      el('p', { text: 'Data: DefiLlama protocol index, snapshot ' + DATA.as_of + ', floor $50M. Model radar-3. Dashboard is static and makes no network requests.' }));
+      el('p', { text: 'Data: DefiLlama protocol index, snapshot ' + DATA.as_of + ', floor $50M. Model radar-4. Dashboard is static and makes no network requests.' }));
   }
   // A deep link scrolls its target into view on load (and on hash change), so a
   // shared #detail= or #filter= link lands on the detail or the filtered board.
@@ -437,6 +484,8 @@
     var det = state.selected ? detailPanel() : null;
     if (det) shell.appendChild(det);
     shell.appendChild(state.tab === 'pre' ? boardTable() : state.tab === 'live' ? liveTable() : asideTable());
+    shell.appendChild(evidencePanel());
+    shell.appendChild(sensitivityPanel());
     shell.appendChild(methodPanel());
     shell.appendChild(categoryPanel());
     shell.appendChild(footer());

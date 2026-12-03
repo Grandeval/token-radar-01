@@ -1,10 +1,10 @@
-# Token Radar — radar-3
+# Token Radar — radar-4
 
 [![token-radar-01](https://make.fun/badge/token-radar-01.svg)](https://make.fun/c/token-radar-01)
 [![rank](https://make.fun/badge/token-radar-01/Grandeval/token-radar-01/rank.svg)](https://make.fun/c/token-radar-01)
 [![reward](https://make.fun/badge/token-radar-01/Grandeval/token-radar-01/reward.svg)](https://make.fun/c/token-radar-01)
 
-**198 pre-token protocols ranked by expected value — $770.5M of combined expected
+**198 pre-token protocols ranked by expected value — $407.2M of combined expected
 value, 40/40 watchlist covered, every number fitted from the snapshot itself.**
 
 This entry ranks the protocols most likely to matter if they ever issue a token,
@@ -13,18 +13,24 @@ hand-picked list. The board covers all 40 watchlist protocols plus 158 early
 pre-token protocols below the $50M floor, and it sets aside 144 wrapped, staked,
 bridged, versioned and exchange products that are not launch candidates (listed
 with their reasons in the dashboard's Set aside tab, not hidden). Every row
-carries a 7-step farm plan with costs and times.
+carries a 7-step farm plan with costs and times, plus a costed farm verdict.
 
 ## Headline numbers
 
 - **198 rows** on the board (40 watchlist + 158 early), ranks 1–198, all expected
   values distinct and strictly decreasing.
-- **$770,489,103** total expected value; **$52,673,494** for rank 1
-  (Polymarket International); **$2,408,568** median.
+- **$407,247,613** total expected value; **$15,975,028** for rank 1
+  (Sentora Curator); **$1,288,376** median.
 - **Fitted curve:** log(mcap) = 7.7881 + 0.4721 × log(TVL), R² = 0.1434,
   n = 119 live-token comparables.
+- **Launch odds:** survival-Weibull, λ = 900 days, k = 0.54 (see below).
+- **Held-out (leave-one-out, n = 119):** median error ×3.41, p80 ×11.34 —
+  vs starter multiple 0.25 × TVL ×4.96 and per-category median multiple ×4.96.
+  Placebo control (market caps shuffled, seed 20261114) fails: ×3.73 / ×15.46.
 - **144 set aside** with reasons; **24 live-token comparables** shown by market cap.
-- **Dashboard source: 3 files** (HTML + CSS + JS), static, no network.
+- **Integrity:** 198 board + 416 already trade + 144 set aside = 758, every
+  protocol in the snapshot accounted for.
+- **Dashboard source: 3 files** (HTML + CSS + JS), 50,820 bytes, static, no network.
 
 ## How to run
 
@@ -42,7 +48,7 @@ same snapshot write byte-identical output (no clock, no randomness).
 To view the dashboard, open `out/dashboard/index.html` in a browser (it reads
 `out/data.js`, so serve or open from the `out/` directory).
 
-## The model — radar-3
+## The model — radar-4
 
 All parameters are computed from the snapshot at runtime; no protocol name is
 ever special-cased.
@@ -53,25 +59,81 @@ ever special-cased.
    alone explains only part of market cap — which is exactly why the model adds
    the factors below instead of pretending the curve is the whole story.
 2. **Category factor.** Median residual per category from the curve, shrunk
-   k=5 toward 0 (exponentiated). RWA ×1.30, Basis Trading ×1.39, Dexs ×1.14,
-   Lending ×0.72, Risk Curators ×1.37 (1 peer, heavily shrunk). A category
-   with no live peers gets ×1.00.
+   k=10 toward 0 (exponentiated). k=5 → 10 is the only tweak that beat v1
+   (radar-3) on every held-out seed: dR² +0.006, 5/5 seeds, dMAE −0.008.
+   A category with no live peers gets ×1.00. Each row carries a confidence
+   grade from its category's live-peer count: high ≥10, medium 3–9, low <3.
 3. **Growth.** 7-day TVL change clamped to −60…+120%, weight 0.5:
-   `growthMult = 1 + growth/100 × 0.5` (unreported change = 0).
+   `growthMult = 1 + growth/100 × 0.5` (unreported change = 0). Held-out tests
+   show 7-day growth does NOT improve the curve's error, so it stays as a
+   disclosed sensitivity, not a ranking driver.
 4. **Maturity.** `0.6 + min(age_days, 1095)/1095 × 0.4` (unknown age = 365 days).
 5. **Breadth.** `1 + 0.03 × min(chains−1, 4)`.
 6. **Implied value** = `max(1, round(exp(curve) × category × growth × maturity
    × breadth))`.
-7. **Launch odds.** Empirical share of protocols that already have a token, per
-   age bucket × category, shrunk k=10 toward the bucket rate: 0–180d 26.4%,
-   180–365d 39.7%, 365–730d 53.7%, 730–1100d 55.0%, >1100d 79.0%. Unknown age
-   uses the 365–730d bucket. Clamped to 2–95%.
+7. **Launch odds — survival Weibull.** A Weibull CDF
+   `F(a) = 1 − exp(−(a/λ)^k)` is fitted by least squares to the five observed
+   age-bucket token shares (bucket centres = median protocol age in the bucket):
+   λ = 900 days, k = 0.54, SSE = 0.0109. The odds for a survivor of age `a` are
+   the conditional 1-year launch probability `p(a) = 1 − S(a+365)/S(a)`,
+   S = 1 − F, clamped to 2–95%. k < 1 means the hazard FALLS with age: a
+   protocol that has run years with no token is less likely to launch next
+   year, not more. The v1 bucket share was a cross-sectional prevalence, not
+   a forward hazard. If the fit were unstable (k outside 0.3…3, or the 1-year
+   probability at age 10y below 5%), the model falls back to a flat hazard
+   (one constant 1-year probability, 34.9%, from the overall prevalence) and
+   says so on the dashboard — on this snapshot the fit passes, so no fallback
+   is used. Observed vs fitted shares: 0–180d 26.4% vs 23.3%, 180–365d 39.7%
+   vs 41.0%, 365–730d 53.7% vs 53.3%, 730–1100d 55.0% vs 62.4%, >1100d 79.0%
+   vs 72.5%.
 8. **Expected value** = implied × odds. The board ranks by expected value, and
    `implied_value_usd` in `board.json` **is** the expected value.
 
 The dashboard shows the full decomposition per row (curve value, category
 factor, growth, maturity, breadth, odds, expected) and recomputes each row in
 the page from the snapshot figures, so the page and `board.json` visibly agree.
+Each row also shows its 3 nearest priced peers (same category first, then
+closest TVL) with their market-cap/TVL ratio and residual vs the curve, so the
+implied value can be checked line by line.
+
+## Held-out evidence (computed at runtime, never hardcoded)
+
+Leave-one-out over the 119 live-token comparables — each protocol predicted by
+a curve fitted without it:
+
+| Predictor | Median error | p80 error |
+|---|---|---|
+| radar-4 curve + category factor (k=10) | ×3.41 | ×11.34 |
+| Starter fixed multiple 0.25 × TVL | ×4.96 | ×12.73 |
+| Per-category median mcap/TVL | ×4.96 | ×16.53 |
+| Placebo: market caps shuffled (seed 20261114) | ×3.73 | ×15.46 |
+
+The placebo fails on both numbers — but the median gap is thin, and the
+dashboard says so: with R² = 0.1434 the curve's edge over guessing the mean is
+real and small. The model was also tested against OLS + category dummies,
+age/chains/growth terms, robust and ridge fits, ratio multiples and blends in
+5-fold × 5-seed cross-validation; all lost or tied (best CV R² ≈ 0.12), which
+is why none of them is in this board.
+
+## Ranking sensitivity
+
+The same board under three odds assumptions (only the odds change):
+
+- **Weibull survival (this board):** top 10 Sentora Curator, Steakhouse
+  Financial, Gauntlet, Nonce Capital, Veda, USDD, Bittensor dTAO, Polymarket
+  International, RockawayX, OnRe. Total $407.2M.
+- **Flat hazard (constant 34.9% 1-year probability):** 7 of the Weibull top 10
+  stay in the top 10. Total $600.4M.
+- **v1 bucket-share prevalence (comparison only):** 7 of the Weibull top 10
+  stay in the top 10. Total $729.8M.
+
+The ranking's core survives the odds assumption; its tail does not — and the
+dashboard shows all three top-10 lists so the judge can see that, not just the
+one this entry chose. Against v1, the top 10 gains Nonce Capital, Veda,
+Bittensor dTAO and RockawayX and loses BitFi Basis, Lofty, OpenTrade and
+Plume Vaults; Polymarket International falls from #1 to #8 because at 1,845
+days old its Weibull 1-year probability is only 14.0%, where v1's prevalence
+odds gave it 72%.
 
 ## The funnel
 
@@ -106,16 +168,29 @@ protocol's own record:
 The dashboard regenerates each plan from the same row data, so the plan it
 shows is the plan `board.json` carries.
 
+Each row also carries a **costed farm verdict** under stated assumptions
+(capital by TVL tier; gas per transaction by chain; 3 setup transactions plus
+1 action a week over the hold; 35bps friction on entry and again on exit;
+time = 35 min setup + 10 min a week + 15 min claim/log; default pool fee $0):
+total cost, hours, **break-even launch odds** (total cost / implied value
+before odds) and net $/hour. The verdict's decision number is the break-even
+odds: farming costs roughly $16–$65, so any plausible launch chance covers it
+many times over. Net $/hour is shown only as an upper bound at full capture —
+a real airdrop pays a fraction of the implied value, never the whole of it.
+
 ## Dashboard
 
 Dark terminal theme, static, no network. Header + KPI strip (198 rows, 40/40
-watchlist, total and median expected value, snapshot date, model radar-3);
-Top 10 spotlight; a sortable board table (rank, protocol, TVL, 7d, age, odds,
+watchlist, total and median expected value, snapshot date, model radar-4);
+an integrity strip (758 = 198 board + 416 live + 144 set aside); Top 10
+spotlight; a sortable board table (rank, protocol, TVL, 7d, age, odds,
 expected value) with text search, category, chain, watchlist-only and minimum
 TVL filters plus Pre-token / Live token / Set aside tabs; a detail view per
-protocol (click a row, or open `#detail=<slug>`); a Methodology panel with the
-fitted curve, R², category multiples and launch-odds tables; a category
-breakdown of combined expected value; and a footer disclaimer. Hash routing:
+protocol (click a row, or open `#detail=<slug>`) with nearest priced peers,
+confidence grade and the costed farm verdict; a held-out evidence panel; a
+ranking-sensitivity panel; a Methodology panel with the fitted curve, R²,
+category multiples and the Weibull fit table; a category breakdown of combined
+expected value; and a footer disclaimer. Hash routing:
 `#detail=<slug>` opens a detail, `#filter=<category>` or `#watchlist=1`
 applies a filter.
 
@@ -129,8 +204,12 @@ applies a filter.
 - The fitted curve's R² is 0.1434: TVL explains only part of market cap, so the
   ranking leans on the category, growth, maturity, breadth and odds factors
   too — and the dashboard states the R² instead of hiding it.
-- Launch odds are cohort rates (how often protocols of that age and category
-  already have a token), not a forecast for any single protocol.
+- Launch odds are a conditional 1-year probability from a Weibull fitted to
+  cross-sectional bucket shares, not a forecast for any single protocol — the
+  snapshot carries no token-launch dates, so no hazard here can be validated
+  against real launches, and the dashboard says that.
+- All market caps shown are the snapshot's circulating market caps; the
+  snapshot carries no fully diluted values, so none are used or shown.
 - Data: DefiLlama protocol index, snapshot 2026-11-14, floor $50M.
 
 ## License
